@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<title>Sistema de Partículas – Shaders 02</title>
+
+<!--      
+    Efecto 1: Explosión / Chispas                              
+      3 tipos: chispa (rebota), brasa (sube), humo          
+      Física de proyectil + rebote + turbulencia en shader     
+    Efecto 2: Lava / Magma                                     
+     Flujo viscoso con FBM                  
+-->
+
+<style>
+/* Reseteo y base */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #000; font-family: 'Courier New', monospace; color: #ddd; overflow: hidden; width: 100vw; height: 100vh; }
+canvas { display: block; }
+
+/* Panel lateral de controles */
+#ui {
+  position: fixed; top: 0; right: 0; width: 240px; height: 100vh;
+  background: rgba(8,6,4,0.85); border-left: 1px solid rgba(255,120,30,0.2);
+  padding: 16px 14px; display: flex; flex-direction: column; gap: 10px;
+  backdrop-filter: blur(10px); z-index: 20; overflow-y: auto;
+}
+#ui h1 {
+  font-size: 9px; letter-spacing: 3px; color: rgba(255,140,50,0.8);
+  text-transform: uppercase; border-bottom: 1px solid rgba(255,120,30,0.2);
+  padding-bottom: 8px; line-height: 1.8;
+}
+
+.tabs { display: flex; gap: 6px; }
+.tab {
+  flex: 1; padding: 7px 4px; border: 1px solid rgba(255,120,30,0.3);
+  background: transparent; color: rgba(255,140,60,0.6);
+  font-family: 'Courier New', monospace; font-size: 9px; letter-spacing: 1px;
+  cursor: pointer; border-radius: 2px; text-transform: uppercase; transition: all 0.2s;
+}
+.tab.on  { background: rgba(255,100,20,0.25); border-color: rgba(255,140,60,0.8); color: #ffb060; }
+.tab:hover:not(.on) { background: rgba(255,100,20,0.1); }
+
+/* Etiqueta de sección y control (slider + valor) */
+.section-label { font-size: 8px; letter-spacing: 2px; color: rgba(255,140,60,0.4); text-transform: uppercase; margin-top: 2px; }
+.ctrl { margin-bottom: 9px; }
+.ctrl-head { display: flex; justify-content: space-between; font-size: 8px; color: rgba(200,160,120,0.7); margin-bottom: 4px; letter-spacing: 1px; }
+.ctrl-val { color: #ffb060; }
+
+/* Slider estilo fuego */
+input[type=range] { -webkit-appearance: none; width: 100%; height: 2px; border-radius: 1px; outline: none; background: rgba(255,100,20,0.15); }
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 10px; height: 10px; border-radius: 50%;
+  background: #ff8030; cursor: pointer; border: 1px solid #ffb060;
+  box-shadow: 0 0 5px rgba(255,120,30,0.8);
+}
+
+/* Solo un panel es visible a la vez */
+.pane { display: none; }
+.pane.on { display: block; }
+
+/* Botones interactivos*/
+.btn {
+  width: 100%; padding: 7px; border: 1px solid rgba(255,120,30,0.35);
+  background: transparent; color: rgba(255,140,60,0.75);
+  font-family: 'Courier New', monospace; font-size: 8px; letter-spacing: 2px;
+  cursor: pointer; border-radius: 2px; text-transform: uppercase; transition: all 0.2s; margin-top: 3px;
+}
+.btn:hover { background: rgba(255,100,20,0.2); color: #ffb060; }
+
+/* Título y FPS */
+#topbar {
+  position: fixed; top: 0; left: 0; right: 240px; padding: 10px 18px;
+  display: flex; justify-content: space-between; align-items: center;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent);
+  pointer-events: none; z-index: 15;
+}
+#topbar h2 { font-size: 10px; letter-spacing: 4px; color: rgba(255,140,60,0.65); }
+#fps { font-size: 10px; color: #60ff90; letter-spacing: 2px; }
+
+/* Atajos de la parte inferior */
+#hint {
+  position: fixed; bottom: 12px; left: calc(50% - 120px);
+  font-size: 8px; color: rgba(160,120,80,0.45); letter-spacing: 2px;
+  pointer-events: none; z-index: 15; white-space: nowrap;
+}
+</style>
+</head>
+<body>
+
+<!-- Barra superior -->
+<div id="topbar">
+  <h2>SHADERS 02 // SISTEMA DE PARTÍCULAS</h2>
+  <span id="fps">-- FPS</span>
+</div>
+
+<!-- Panel de controles -->
+<div id="ui">
+  <h1>SISTEMA<br>DE PARTÍCULAS<br>SHADERS 02</h1>
+
+  <!-- Selector de efecto -->
+  <div class="tabs">
+    <button class="tab on" data-e="0">Explosión</button>
+    <button class="tab"    data-e="1">Lava</button>
+  </div>
+
+  <!-- Panel Explosión -->
+  <div class="pane on" id="pane-0">
+    <div class="section-label">Parámetros</div>
+    <!-- Intensidad, representa cuantas partículas hay y con cuánta fuerza -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>INTENSIDAD</span><span class="ctrl-val" id="v-intensity">0.70</span></div>
+      <input type="range" id="s-intensity" min="0.1" max="1.5" step="0.05" value="0.7">
+    </div>
+    <!-- Gravedad -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>GRAVEDAD</span><span class="ctrl-val" id="v-gravity">0.60</span></div>
+      <input type="range" id="s-gravity" min="0.0" max="2.0" step="0.05" value="0.6">
+    </div>
+    <!-- Turbulencia lateral -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>TURBULENCIA</span><span class="ctrl-val" id="v-turbulence">0.40</span></div>
+      <input type="range" id="s-turbulence" min="0.0" max="1.5" step="0.05" value="0.4">
+    </div>
+    <!-- Tamaño de chispa, se encarga de escalar los puntos que se ven en pantalla -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>TAMAÑO CHISPA</span><span class="ctrl-val" id="v-sparksize">1.00</span></div>
+      <input type="range" id="s-sparksize" min="0.2" max="3.0" step="0.1" value="1.0">
+    </div>
+    <!-- Frecuencia, nos inidica cada cuánto tiempo explota automáticamente -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>FRECUENCIA</span><span class="ctrl-val" id="v-freq">0.50</span></div>
+      <input type="range" id="s-freq" min="0.1" max="1.0" step="0.05" value="0.5">
+    </div>
+    <button class="btn" id="btn-detonate">⚡ DETONAR [ESPACIO]</button>
+    <button class="btn" id="btn-reset-exp">↺ Reiniciar</button>
+  </div>
+
+  <!-- Panel Lava -->
+  <div class="pane" id="pane-1">
+    <div class="section-label">Parámetros</div>
+    <!-- Vel. flujo, nos indica que tan rápido rota y se mueve la lava -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>VEL. FLUJO</span><span class="ctrl-val" id="v-flowspeed">0.40</span></div>
+      <input type="range" id="s-flowspeed" min="0.05" max="1.5" step="0.05" value="0.4">
+    </div>
+    <!-- Viscosidad, es la resistencia al movimiento radial -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>VISCOSIDAD</span><span class="ctrl-val" id="v-viscosity">0.60</span></div>
+      <input type="range" id="s-viscosity" min="0.1" max="1.0" step="0.05" value="0.6">
+    </div>
+    <!-- Temperatura, se encarga de desplazar la paleta hacia blancos incandescentes -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>TEMPERATURA</span><span class="ctrl-val" id="v-temp">0.70</span></div>
+      <input type="range" id="s-temp" min="0.0" max="1.0" step="0.05" value="0.7">
+    </div>
+    <!-- Burbujas, representan la intensidad y opacidad de las burbujas en la superficie -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>BURBUJAS</span><span class="ctrl-val" id="v-bubbles">0.50</span></div>
+      <input type="range" id="s-bubbles" min="0.0" max="1.0" step="0.05" value="0.5">
+    </div>
+    <!-- Tamaño de partícula, es la escala general de los puntos de lava -->
+    <div class="ctrl">
+      <div class="ctrl-head"><span>TAMAÑO PARTÍCULA</span><span class="ctrl-val" id="v-lsize">1.00</span></div>
+      <input type="range" id="s-lsize" min="0.2" max="3.0" step="0.1" value="1.0">
+    </div>
+    <button class="btn" id="btn-reset-lava">↺ Reiniciar</button>
+  </div>
+</div>
+
+<div id="hint">SCROLL · ZOOM &nbsp;|&nbsp; ARRASTRAR · ÓRBITA &nbsp;|&nbsp; [1] EXPLOSIÓN &nbsp;[2] LAVA &nbsp;[ESPACIO] DETONAR</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+'use strict';
+
+/* Controles de camara: click izquiero para orbitarlo, click derecho para moverlo, debes usar la rueda para hacerle zoom */
+
+THREE.OrbitControls = function(camera, dom) {
+  const self = this;
+  self.target = new THREE.Vector3();
+
+  // Estado de la esfera de órbita y flags de interacción
+  let sph = new THREE.Spherical(), dSph = new THREE.Spherical();
+  let zoomScale = 1, pan = new THREE.Vector3();
+  let rotating = false, panning = false;
+  let rS = new THREE.Vector2(), rE = new THREE.Vector2(), rD = new THREE.Vector2();
+  let pS = new THREE.Vector2(), pE = new THREE.Vector2(), pD = new THREE.Vector2();
+
+  dom.addEventListener('mousedown', e => {
+    if (e.button === 0) { rotating = true; rS.set(e.clientX, e.clientY); }
+    if (e.button === 2) { panning  = true; pS.set(e.clientX, e.clientY); }
+  });
+  dom.addEventListener('mousemove', e => {
+    if (rotating) {
+      rE.set(e.clientX, e.clientY);
+      rD.subVectors(rE, rS).multiplyScalar(2 * Math.PI / dom.clientHeight);
+      dSph.theta -= rD.x; dSph.phi -= rD.y;
+      rS.copy(rE);
+    }
+    if (panning) {
+      pE.set(e.clientX, e.clientY);
+      pD.subVectors(pE, pS).multiplyScalar(0.015);
+      pan.x -= pD.x; pan.y += pD.y;
+      pS.copy(pE);
+    }
+  });
+  dom.addEventListener('mouseup', () => { rotating = false; panning = false; });
+  dom.addEventListener('wheel', e => { zoomScale *= e.deltaY > 0 ? 1.1 : 0.9; e.preventDefault(); }, { passive: false });
+  dom.addEventListener('contextmenu', e => e.preventDefault());
+
+  // Actualiza la posición de la cámara usando los deltas acumulados
+  this.update = function() {
+    const offset = new THREE.Vector3();
+    // Trabajamos con up = (0,1,0) usando quaterniones de corrección
+    const q  = new THREE.Quaternion().setFromUnitVectors(camera.up, new THREE.Vector3(0, 1, 0));
+    const qi = q.clone().invert();
+
+    offset.copy(camera.position).sub(self.target).applyQuaternion(q);
+    sph.setFromVector3(offset);
+    sph.theta += dSph.theta; sph.phi += dSph.phi;
+    // Limitamos el  phi para no pasar por los polos
+    sph.phi    = Math.max(0.05, Math.min(Math.PI - 0.05, sph.phi));
+    sph.radius = Math.max(2, Math.min(80, sph.radius * zoomScale));
+
+    offset.setFromSpherical(sph).applyQuaternion(qi);
+    self.target.add(pan);
+    camera.position.copy(self.target).add(offset);
+    camera.lookAt(self.target);
+    // Se resetean los deltas para el próximo frame
+    dSph.set(0, 0, 0); zoomScale = 1; pan.set(0, 0, 0);
+  };
+};
+
+//  Setup de THREE.JS:  Renderer, escena, cámara y controles
+
+const W = () => window.innerWidth - 240;  // ancho disponible (sin panel)
+const H = () => window.innerHeight;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(W(), H());
+renderer.setClearColor(0x000000, 1);
+renderer.domElement.style.cssText = 'position:fixed;top:0;left:0;';
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, W() / H(), 0.01, 300);
+camera.position.set(0, 3, 18);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 2, 0);
+controls.update();
+
+window.addEventListener('resize', () => {
+  renderer.setSize(W(), H());
+  camera.aspect = W() / H();
+  camera.updateProjectionMatrix();
+});
+
+const clock = new THREE.Clock();
+
+// Parámetros de cada efecto, los cuales se cambian en tiempo real  los sliders
+const explosionParams = {
+  intensity: 0.7,  // representa a la fuerza y a la cantidad de partículas emitidas
+  gravity:   0.6,  // gravedad
+  turbulence:0.4,  // movimiento lateral
+  sparksize: 1.0,  // tamaño de las chispas
+  freq:      0.5,  // frecuencia de la explosion automatica
+};
+const lavaParams = {
+  flowspeed: 0.4,  // velocidad del flujo
+  viscosity: 0.6,  // que tan espesa se siente la lava
+  temp:      0.7,  // temepratura y color de la lava
+  bubbles:   0.5,  // intensidad de las burbujas
+  lsize:     1.0,  // tamaño general de las particulas de lava
+};
+let currentEffect = 0;  // 0 = explosión, 1 = lava
+
+
+//  EFECTO 0 — EXPLOSIÓN / CHISPAS
+// Se usa un pool circular de particulas.
+//  Cada explosión genera 3 tipos:
+//    Tipo 0: chispa, sale rapido y rebota
+//    Tipo 1: brasa, va mas lento y sube poco a poco  
+//    Tipo 2: humo, sube mas rapido y dura mas
+//
+//  El movimiento se calcula en el vertex shader. Tambien se calcula el rebote cuando la chispa toca el suelo.
+
+const EXP_MAX = 20000;  // cantidad maxima de particulas en el pool
+
+
+//  VERTEX SHADER — Explosión
+//  Atributos: aVel (velocidad inicial), aBirth (tiempo de nacimiento), aLife (duración), aRand (valor alaeatorio), aType (tipo de particula))
+//  Uniforms:  uTime, uGravity, uTurb, uSparkSize
+
+const explosionVertexShader = `
+  precision highp float;
+
+  uniform float uTime;       /* tiempo actual */
+  uniform float uGravity;    /* gravedad */
+  uniform float uTurb;       /* intensidad de la turbulencia */
+  uniform float uSparkSize;  /* tamaño del punto */
+
+  attribute vec3  aVel;    /* velocidad inicial */
+  attribute float aBirth;  /* tiempo de nacimiento */
+  attribute float aLife;   /* vida total en segundos */
+  attribute float aRand;   /* valor aleatorio */
+  attribute float aType;   /* tipo de particula */
+
+  varying float vAge, vType, vRand, vAlpha, vHeat;
+
+  void main() {
+    float age = uTime - aBirth;
+
+    /* Sacar de pantalla las particulas que no estan activas*/
+    if (aBirth < 0.0 || age < 0.0 || age > aLife) {
+      vAlpha = 0.0; gl_PointSize = 0.0;
+      gl_Position = vec4(9999.0, 9999.0, 0.0, 1.0);
+      return;
+    }
+
+    float t = age / aLife;  /* vida normalizada 0→1 */
+    vec3 vel = aVel;
+
+    /* cada tipo pierde velocidad horizontal de forma distinta */
+    if      (aType < 0.5) vel.xz *= (1.0 - t * 0.18);
+    else if (aType < 1.5) vel.xz *= (1.0 - t * 0.35);
+    else                  vel.xz *= (1.0 - t * 0.55);
+
+    /* Movimiento vertical */
+    float py = position.y + vel.y * age - 0.5 * uGravity * age * age;
+
+    /* Rebote en el suelo (solo chispas): Calculamos el choque y reducimos la velocidad al rebotar*/
+    if (py < 0.0 && aType < 0.5) {
+      float disc = vel.y * vel.y + 2.0 * uGravity * position.y;
+      if (disc >= 0.0) {
+        float tb = (vel.y + sqrt(disc)) / uGravity;
+        if (age > tb) {
+          float ta = age - tb;
+          float vyR = abs(vel.y - uGravity * tb) * mix(0.22, 0.38, aRand);
+          py = max(vyR * ta - 0.5 * uGravity * ta * ta, 0.0);
+        }
+      }
+    }
+
+    /* La turbulencia lateral aumenta con el tiempo. Usamos senos para que el movimiento no se vea tan uniforme */
+    float tw       = uTime * (0.45 + aRand * 0.95) + aRand * 53.0;
+    float turbGrow = 1.0 - exp(-age * (1.4 + aRand * 1.5));
+    float turbX    = sin(tw * 1.31 + aRand * 6.2831) * cos(tw * 0.73 + aRand * 2.17) * uTurb * turbGrow;
+    float turbZ    = cos(tw * 1.07 + aRand * 3.91)   * sin(tw * 0.91 + aRand * 5.33) * uTurb * turbGrow;
+
+    /* La turbulencia y el ascenso cambian segun el tipo */
+    if (aType < 0.5) {
+      turbX *= (0.18 + 0.42 * (1.0 - t)); turbZ *= (0.18 + 0.42 * (1.0 - t));
+    } else if (aType < 1.5) {
+      turbX *= (0.10 + 0.22 * (1.0 - t)); turbZ *= (0.10 + 0.22 * (1.0 - t));
+      py += age * (0.10 + 0.25 * aRand);  
+    } else {
+      turbX *= 0.10; turbZ *= 0.10;
+      py += age * (0.35 + 0.55 * aRand);  
+    }
+    py = max(py, 0.0);  
+
+    vec3 pos = vec3(position.x + vel.x * age + turbX, py, position.z + vel.z * age + turbZ);
+
+    /* Alpha: Aparece rapido y se va apagando poco a poco */
+    float fadeIn  = smoothstep(0.0, 0.03 + 0.04 * aRand, t);
+    float fadeOut = (aType < 0.5) ? (1.0 - smoothstep(0.48 + 0.08 * aRand, 1.0, t))
+                  : (aType < 1.5) ? (1.0 - smoothstep(0.58 + 0.10 * aRand, 1.0, t))
+                                  : (1.0 - smoothstep(0.22 + 0.12 * aRand, 1.0, t));
+    vAlpha = fadeIn * fadeOut;
+    vAge = t; vType = aType; vRand = aRand;
+    vHeat = clamp((1.0 - t) * (0.88 + aRand * 0.25), 0.0, 1.0);  
+
+    float sz = uSparkSize;
+    if      (aType < 0.5) sz *= mix(2.2,  4.8, aRand) * (1.0 - t * 0.78);
+    else if (aType < 1.5) sz *= mix(4.0,  8.5, aRand) * (0.35 + t * 0.85);
+    else                  sz *= mix(12.0, 26.0, aRand) * (0.18 + t * 1.90);
+
+    vec4 mv  = modelViewMatrix * vec4(pos, 1.0);
+    gl_PointSize = sz * (180.0 / -mv.z) * max(vAlpha, 0.0);
+    gl_Position  = projectionMatrix * mv;
+  }
+`;
+
+//  FRAGMENT SHADER — Explosión
+//  Humo: Empieza mas oscuro y luego se vuelve gris
+//  Brasa: Pasa de naranja a rojo oscuro
+//  Chispa: Va de blanco a amarillo, naranja y rojo
+//  La particula se dinuja como un punto suave con nucleo y halo
+
+const explosionFragmentShader = `
+  precision highp float;
+  varying float vAge, vType, vRand, vAlpha, vHeat;
+
+  void main() {
+    vec2  uv = gl_PointCoord - 0.5;
+    float d  = length(uv);
+    if (d > 0.5) discard;
+
+    /* Cuerpo principal, núcleo y halo difuso */
+    float soft = 1.0 - smoothstep(0.08, 0.50, d);
+    float core = 1.0 - smoothstep(0.00, 0.14, d);
+    float halo = pow(1.0 - smoothstep(0.00, 0.50, d), 2.2);
+
+    /* Humo*/
+    if (vType > 1.5) {
+      float smokeVal = mix(0.08, 0.28, vAge) + vRand * 0.05;
+      vec3 col = mix(vec3(0.22, 0.12, 0.06), vec3(smokeVal), smoothstep(0.0, 0.35, vAge));
+      gl_FragColor = vec4(col, (soft * 0.55 + halo * 0.20) * vAlpha * 0.42);
+      return;
+    }
+
+    /* Brasa */
+    if (vType > 0.5) {
+      float heat = pow(1.0 - vAge, 0.75);
+      vec3 col = mix(vec3(0.22, 0.02, 0.00), vec3(0.95, 0.24, 0.03), smoothstep(0.0, 0.55, heat));
+      col      = mix(col, vec3(1.00, 0.62, 0.18), smoothstep(0.72, 1.0, heat));
+      col += vec3(1.0, 0.55, 0.12) * halo * 0.22 * heat; 
+      col += vec3(core) * 0.18 * heat;                   
+      gl_FragColor = vec4(col, (soft * 0.80 + halo * 0.28) * vAlpha);
+      return;
+    }
+
+    /* Chispa */
+    float heat = pow(1.0 - vAge, 0.55);
+    vec3 col = mix(vec3(0.26, 0.00, 0.00), vec3(1.00, 0.28, 0.02), smoothstep(0.0,  0.35, heat));
+    col      = mix(col, vec3(1.00, 0.78, 0.16), smoothstep(0.35, 0.78, heat));
+    col      = mix(col, vec3(1.00, 0.98, 0.92), smoothstep(0.78, 1.0,  heat));
+    col += vec3(1.0, 0.9, 0.6) * halo * 0.35 * vHeat;
+    col += vec3(smoothstep(0.85, 1.0, heat) * core) * 0.95;  
+    gl_FragColor = vec4(col, (soft * 0.85 + halo * 0.30) * vAlpha);
+  }
+`;
+
+// Material de explosión 
+const explosionMaterial = new THREE.ShaderMaterial({
+  vertexShader: explosionVertexShader, fragmentShader: explosionFragmentShader,
+  uniforms: {
+    uTime:      { value: 0 },
+    uGravity:   { value: explosionParams.gravity },
+    uTurb:      { value: explosionParams.turbulence },
+    uSparkSize: { value: explosionParams.sparksize },
+  },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+});
+
+// Buffers del sistema. birth en -9999 significa que la particula aun no estra activa
+const expBuf = {
+  pos:   new Float32Array(EXP_MAX * 3),
+  vel:   new Float32Array(EXP_MAX * 3),
+  birth: new Float32Array(EXP_MAX).fill(-9999),
+  life:  new Float32Array(EXP_MAX).fill(1.0),
+  rand:  new Float32Array(EXP_MAX),
+  type:  new Float32Array(EXP_MAX),
+};
+const expGeo = new THREE.BufferGeometry();
+
+[['position', expBuf.pos, 3], ['aVel', expBuf.vel, 3], ['aBirth', expBuf.birth, 1],
+ ['aLife', expBuf.life, 1], ['aRand', expBuf.rand, 1], ['aType', expBuf.type, 1]]
+  .forEach(([name, arr, size]) => expGeo.setAttribute(name, new THREE.BufferAttribute(arr, size)));
+expGeo.setDrawRange(0, EXP_MAX);
+
+const explosionPoints = new THREE.Points(expGeo, explosionMaterial);
+scene.add(explosionPoints);
+let expHead = 0;  
+
+/* detonate(t): Crea una explosion en el tiempo t, guarda las particulas en el pool y actualiza los datos que van a la GPU */
+function detonate(t) {
+  const { intensity: INT, freq: FREQ } = explosionParams;
+  const cx = (Math.random() - 0.5) * 1.2;
+  const cy = 0.35 + Math.random() * 0.7;
+  const cz = (Math.random() - 0.5) * 1.2;
+
+  const nSparks = Math.round(620 * INT * FREQ);
+  const nEmbers = Math.round(280 * INT * FREQ);
+  const nSmokes = Math.round(130 * FREQ);
+  const total   = nSparks + nEmbers + nSmokes;
+
+  for (let i = 0; i < total; i++) {
+    const idx     = (expHead + i) % EXP_MAX;
+    const isSpark = i < nSparks;
+    const isEmber = i >= nSparks && i < nSparks + nEmbers;
+    const type    = isSpark ? 0 : isEmber ? 1 : 2;
+
+    // Posición inicial cerca del centro
+    const ang = Math.random() * Math.PI * 2;
+    const r   = isSpark ? Math.random() * 0.10 : isEmber ? 0.04 + Math.random() * 0.20 : Math.random() * 0.28;
+    expBuf.pos[idx*3]   = cx + Math.cos(ang) * r + (Math.random()-0.5) * 0.03;
+    expBuf.pos[idx*3+1] = cy + (type > 1 ? Math.random() * 0.08 : Math.random() * 0.12);
+    expBuf.pos[idx*3+2] = cz + Math.sin(ang) * r + (Math.random()-0.5) * 0.03;
+
+    // Velocidad segun el tipo
+    let vx, vy, vz;
+    if (isSpark) {
+      vx = (Math.random()-0.5) * (3.5 + Math.random()*4.5) * INT;
+      vz = (Math.random()-0.5) * (3.5 + Math.random()*4.5) * INT;
+      vy = (3.5 + Math.random()*6.5) * INT;
+    } else if (isEmber) {
+      vx = (Math.random()-0.5) * (1.6 + Math.random()*2.4) * INT;
+      vz = (Math.random()-0.5) * (1.6 + Math.random()*2.4) * INT;
+      vy = (1.8 + Math.random()*3.2) * INT;
+    } else {
+      vx = (Math.random()-0.5) * 0.9; vz = (Math.random()-0.5) * 0.9;
+      vy = 0.8 + Math.random() * 1.4;
+    }
+    expBuf.vel[idx*3] = vx; expBuf.vel[idx*3+1] = vy; expBuf.vel[idx*3+2] = vz;
+
+    expBuf.birth[idx] = t + (isSpark ? Math.random()*0.02 : isEmber ? 0.02+Math.random()*0.10 : 0.08+Math.random()*0.20);
+    // Tiempo de vida segun el tipo
+    expBuf.life[idx]  = isSpark ? 0.45+Math.random()*0.95 : isEmber ? 0.90+Math.random()*1.50 : 1.80+Math.random()*2.10;
+    expBuf.rand[idx]  = Math.random();
+    expBuf.type[idx]  = type;
+  }
+
+  expHead = (expHead + total) % EXP_MAX;
+  ['position','aVel','aBirth','aLife','aRand','aType'].forEach(k => expGeo.attributes[k].needsUpdate = true);
+}
+
+//  Efecto 1 - Lava / Magma
+//  Se usa una base de particulas de lava y un grupo aparte de burbujas.
+//  La lava se mueve como una masa espesa con giro y deformacion
+//  El ruido ayuda a que el flujo se vea mas natural
+//  Las burbujas tienen su propio ciclo y aparecen por separado 
+
+const LAVA_N = 40000, BUBBLE_N = 800;
+
+//  VERTEX SHADER — Lava
+//  Atributos: aRand, aRand2 y aLayer 
+
+const lavaVertexShader = `
+  precision highp float;
+
+  uniform float uTime;
+  uniform float uFlowSpeed;  /* velocidad del flujo */
+  uniform float uViscosity;  /* que tanto se frena la lava */
+  uniform float uTemp;       /* temperatura y color */
+  uniform float uLSize;      /* tamaño de particula */
+  uniform float uBubbles;    /* fuerza de las burbujas */
+
+  attribute float aRand, aRand2;  /* valores aleatorios */
+  attribute float aLayer;         /* 0 lava, 1 burbuja */
+
+  varying float vTemp, vAlpha, vLayer, vBubbleAge;
+
+  /* Ruido para darle variacion al flujo*/
+  float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float sN(vec2 p) {
+    vec2 i=floor(p), f=fract(p), u=f*f*(3.0-2.0*f);  /* suavizado cúbico */
+    return mix(mix(h21(i),h21(i+vec2(1,0)),u.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),u.x), u.y);
+  }
+  float fbm(vec2 p) {
+    float v=0.0, a=0.5;
+    for (int i=0; i<5; i++) { v+=a*sN(p); p=p*2.1+vec2(1.7,9.2); a*=0.5; }
+    return v;
+  }
+
+  void main() {
+    vLayer = aLayer;
+
+    /* BURBUJA: Cada una tiene un ciclo distinto para que no salgan todas juntas */
+    if (aLayer > 0.5) {
+      float period = 3.5 + aRand * 3.5;
+      float ct     = mod(uTime + aRand2 * period, period) / period;  
+      float bx = (aRand - 0.5) * 7.0, bz = (aRand2 - 0.5) * 7.0;
+      if (length(vec2(bx, bz)) > 4.5) { 
+        vAlpha = 0.0; gl_PointSize = 0.0; gl_Position = vec4(9999,9999,0,1); return;
+      }
+      vBubbleAge = ct;
+      vTemp  = uTemp * (0.85 + 0.15 * (1.0 - ct));
+      /* Alpha: Aparece poco a pco y luego se apaga */
+      vAlpha = smoothstep(0.0,0.08,ct) * (1.0-smoothstep(0.82,1.0,ct)) * uBubbles;
+      vec4 mv = modelViewMatrix * vec4(bx, -0.05 + ct*0.4, bz, 1.0);
+      gl_PointSize = uLSize * 8.0 * (0.2+ct*0.8) * smoothstep(0.0,0.06,ct) * (100.0/-mv.z) * vAlpha;
+      gl_Position  = projectionMatrix * mv;
+      return;
+    }
+
+    /* LAVA BASE: Distribución radial pareja */
+    float r     = sqrt(aRand) * 5.2;
+    float distN = r / 5.2;  
+    /* La viscosidad hace que el giro pierd velocidad al alejarse */
+    float viscF = 1.0 / (1.0 + r * uViscosity * 0.42);
+
+    float flowNoise = fbm(vec2(aRand*4.0 + uTime*0.08, aRand2*4.0 - uTime*0.06));
+   
+    float dir   = aRand > 0.5 ? 1.1 : -0.9;
+    float flowA = aRand2*6.2832 + uTime*uFlowSpeed*viscF*dir + (flowNoise-0.5)*0.9*(1.0-distN*0.6);
+    float lx    = r*cos(flowA), lz = r*sin(flowA);
+    float t2    = uTime*uFlowSpeed*0.22;
+
+    /* Ruido para darle relieve a la superficie */
+    float nX = fbm(vec2(lx*0.32+t2,       lz*0.30+1.9));
+    float nZ = fbm(vec2(lx*0.30+3.3,       lz*0.32+t2));
+    float nY = fbm(vec2(lx*0.26+t2*0.70+aRand*6.0, lz*0.24+aRand2*5.0)) * 0.65;
+    float crk = fbm(vec2(lx*0.75-t2*0.45, lz*0.75+t2*0.35));  
+
+    /* zona mas caliente de la lava */
+    float hotBand   = smoothstep(0.48, 0.86, nY + (1.0-distN)*0.35);
+    /* Costra fría sobre la lava */
+    float coolCrust = smoothstep(0.40,0.72,crk) * smoothstep(0.98,0.55,hotBand);
+
+    vec3 pos = vec3(
+      lx + (nX-0.5)*0.90 + sin(flowA*2.0+uTime*0.7)*0.08*(1.0-distN),
+      -r*r*0.024 + nY - coolCrust*0.08,  
+      lz + (nZ-0.5)*0.90 + cos(flowA*1.7-uTime*0.6)*0.08*(1.0-distN)
+    );
+
+    /* Temperatura más alta en el centro y en las zonas activas */
+    vTemp  = clamp(uTemp * (1.08-distN*0.62) * (0.45+hotBand*0.85) * (1.0-coolCrust*0.55), 0.0, 1.0);
+    vAlpha = (1.0 - smoothstep(4.2, 5.2, r)) * (0.82 + hotBand*0.22);
+    vBubbleAge = 0.0;
+
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    gl_PointSize = uLSize * (1.15+nY*2.6+hotBand*1.1) * (175.0/-mv.z) * vAlpha;
+    gl_Position  = projectionMatrix * mv;
+  }
+`;
+
+//  FRAGMENT SHADER — Lava
+//  lavaColor(t): cambia el color segun la temperatura
+
+const lavaFragmentShader = `
+  precision highp float;
+  varying float vTemp, vAlpha, vLayer, vBubbleAge;
+
+  /* Colores de la lava segun la temperatura */
+  vec3 lavaColor(float t) {
+    if      (t < 0.25) return mix(vec3(0.03,0.00,0.00), vec3(0.42,0.01,0.00), t/0.25);
+    else if (t < 0.50) return mix(vec3(0.42,0.01,0.00), vec3(0.92,0.22,0.00), (t-0.25)/0.25);
+    else if (t < 0.75) return mix(vec3(0.92,0.22,0.00), vec3(1.00,0.68,0.03), (t-0.50)/0.25);
+    else               return mix(vec3(1.00,0.68,0.03), vec3(1.00,0.98,0.84), (t-0.75)/0.25);
+  }
+
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5; float d = length(uv);
+    if (d > 0.5) discard;
+    float soft = 1.0 - smoothstep(0.08, 0.50, d);
+    float core = 1.0 - smoothstep(0.00, 0.16, d);
+    float halo = pow(1.0 - smoothstep(0.00, 0.50, d), 2.1);
+
+    /* Burbuja con brillo al final */
+    if (vLayer > 0.5) {
+      float ring  = smoothstep(0.20,0.30,d) * smoothstep(0.50,0.36,d);
+      float inner = 1.0 - smoothstep(0.0, 0.20, d);
+      float burst = smoothstep(0.78, 0.95, vBubbleAge);  
+      vec3 col = mix(lavaColor(clamp(vTemp*1.25,0.0,1.0)), vec3(1.0,0.90,0.45), burst*0.9);
+      col += vec3(1.0,0.55,0.10)*halo*0.22 + vec3(core)*0.18;
+      gl_FragColor = vec4(col, (ring*1.15 + inner*0.18 + halo*0.18) * vAlpha);
+      return;
+    }
+
+    /* LAVA BASE */
+    vec3 col = lavaColor(clamp(vTemp, 0.0, 1.0));
+    /* Costra fría, se encarga de oscurecer las zonas de baja temperatura */
+    col = mix(col, vec3(0.025,0.0,0.0), (1.0-smoothstep(0.18,0.55,vTemp)) * 0.40);
+    col += vec3(0.45,0.14,0.02) * core * smoothstep(0.22,1.0,vTemp);  
+    col += vec3(0.20,0.05,0.00) * halo * vTemp * 0.35;               
+    gl_FragColor = vec4(col, (soft*0.90 + halo*0.18) * vAlpha);
+  }
+`;
+
+// Material de lava
+const lavaMaterial = new THREE.ShaderMaterial({
+  vertexShader: lavaVertexShader, fragmentShader: lavaFragmentShader,
+  uniforms: {
+    uTime:      { value: 0 },       uFlowSpeed: { value: lavaParams.flowspeed },
+    uViscosity: { value: lavaParams.viscosity }, uTemp:      { value: lavaParams.temp },
+    uLSize:     { value: lavaParams.lsize },     uBubbles:   { value: lavaParams.bubbles },
+  },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+});
+
+// Geometria de la lava: base y burbujas
+(function buildLava() {
+  const N = LAVA_N + BUBBLE_N;
+  const r1 = new Float32Array(N), r2 = new Float32Array(N), la = new Float32Array(N);
+  for (let i = 0; i < LAVA_N;   i++) { r1[i] = Math.random(); r2[i] = Math.random(); la[i] = 0; }
+  for (let i = 0; i < BUBBLE_N; i++) { const j = LAVA_N+i; r1[j] = Math.random(); r2[j] = Math.random(); la[j] = 1; }
+  const geo = new THREE.BufferGeometry();
+
+  [['position', new Float32Array(N*3), 3], ['aRand', r1, 1], ['aRand2', r2, 1], ['aLayer', la, 1]]
+    .forEach(([n, a, s]) => geo.setAttribute(n, new THREE.BufferAttribute(a, s)));
+  geo.setDrawRange(0, N);
+  const pts = new THREE.Points(geo, lavaMaterial);
+  pts.visible = false;
+  scene.add(pts);
+  window._lavaPoints = pts;
+})();
+const lavaPoints = window._lavaPoints;
+
+// Base oscura y brillo de la lava
+const groundMesh = new THREE.Mesh(
+  new THREE.CircleGeometry(6, 64),
+  new THREE.MeshBasicMaterial({ color: 0x0a0302, side: THREE.DoubleSide })
+);
+groundMesh.rotation.x = -Math.PI / 2; groundMesh.position.y = -0.06; groundMesh.visible = false;
+scene.add(groundMesh);
+
+const glowMesh = new THREE.Mesh(
+  new THREE.CircleGeometry(5.4, 48),
+  new THREE.MeshBasicMaterial({ color: 0xff2800, transparent: true, opacity: 0.04, side: THREE.DoubleSide })
+);
+glowMesh.rotation.x = -Math.PI / 2; glowMesh.position.y = 0.02; glowMesh.visible = false;
+scene.add(glowMesh);
+
+// Estrellas de fondo
+{
+  const n = 1800, p = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const th = Math.random()*Math.PI*2, ph = Math.acos(2*Math.random()-1), r = 75+Math.random()*20;
+    p[i*3] = r*Math.sin(ph)*Math.cos(th); p[i*3+1] = r*Math.sin(ph)*Math.sin(th); p[i*3+2] = r*Math.cos(ph);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.1, transparent: true, opacity: 0.25 })));
+}
+
+//  Cambio de efecto
+//  Muestra el sistema activo y ajusta la camara
+function switchEffect(idx) {
+  currentEffect = idx;
+  const isLava = idx === 1;
+  explosionPoints.visible = !isLava;
+  [lavaPoints, groundMesh, glowMesh].forEach(o => o.visible = isLava);
+  document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('on', i === idx));
+  document.getElementById('pane-0').classList.toggle('on', idx === 0);
+  document.getElementById('pane-1').classList.toggle('on', idx === 1);
+  // La camara cambia segun el efecto
+  camera.position.set(...(isLava ? [0, 9, 14] : [0, 3, 18]));
+  controls.target.set(0, isLava ? 0 : 2, 0);
+  controls.update();
+}
+switchEffect(0);  
+
+
+//  Loop de Animacion
+//  Actualiza shaders, explosiones automáticas y FPS.
+let lastBurst = -99, fpsBuf = [], fpsLast = 0;
+const fpsEl = document.getElementById('fps');
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime(), now = performance.now();
+
+  // FPS en el ultimo segundo
+  fpsBuf.push(now); fpsBuf = fpsBuf.filter(x => now - x < 1000);
+  if (now - fpsLast > 300) { fpsEl.textContent = fpsBuf.length + ' FPS'; fpsLast = now; }
+
+  controls.update();
+
+  if (currentEffect === 0) {
+    explosionMaterial.uniforms.uTime.value = t;
+    if (t - lastBurst > 1.6 / (explosionParams.freq + 0.1)) { detonate(t); lastBurst = t; }
+  } else {
+    lavaMaterial.uniforms.uTime.value = t;
+    glowMesh.material.opacity = 0.025 + 0.018*Math.sin(t*2.1) + 0.009*Math.sin(t*5.7);
+  }
+  renderer.render(scene, camera);
+}
+animate();
+
+//  SLIDERS: Conecta cada control con su valor
+function mkSlider(id, valId, cb) {
+  const el = document.getElementById(id), vl = document.getElementById(valId);
+  const upd = () => {
+    const v = parseFloat(el.value);
+    vl.textContent = v.toFixed(2);
+    cb(v);
+    const pct = ((v - +el.min) / (+el.max - +el.min) * 100).toFixed(1) + '%';
+    el.style.background = `linear-gradient(to right,rgba(255,100,20,0.55) ${pct},rgba(255,100,20,0.12) ${pct})`;
+  };
+  el.addEventListener('input', upd); upd();
+}
+
+// Sliders de explosión
+mkSlider('s-intensity',  'v-intensity',  v => explosionParams.intensity  = v);
+mkSlider('s-gravity',    'v-gravity',    v => { explosionParams.gravity    = v; explosionMaterial.uniforms.uGravity.value   = v; });
+mkSlider('s-turbulence', 'v-turbulence', v => { explosionParams.turbulence = v; explosionMaterial.uniforms.uTurb.value      = v; });
+mkSlider('s-sparksize',  'v-sparksize',  v => { explosionParams.sparksize  = v; explosionMaterial.uniforms.uSparkSize.value = v; });
+mkSlider('s-freq',       'v-freq',       v => explosionParams.freq       = v);
+
+// Sliders de lava
+mkSlider('s-flowspeed', 'v-flowspeed', v => { lavaParams.flowspeed = v; lavaMaterial.uniforms.uFlowSpeed.value = v; });
+mkSlider('s-viscosity', 'v-viscosity', v => { lavaParams.viscosity = v; lavaMaterial.uniforms.uViscosity.value = v; });
+mkSlider('s-temp',      'v-temp',      v => { lavaParams.temp      = v; lavaMaterial.uniforms.uTemp.value      = v; });
+mkSlider('s-bubbles',   'v-bubbles',   v => { lavaParams.bubbles   = v; lavaMaterial.uniforms.uBubbles.value   = v; });
+mkSlider('s-lsize',     'v-lsize',     v => { lavaParams.lsize     = v; lavaMaterial.uniforms.uLSize.value     = v; });
+
+//  Eventos de UI y teclado
+
+// Pestañas de efecto
+document.querySelectorAll('.tab').forEach(t =>
+  t.addEventListener('click', () => switchEffect(parseInt(t.dataset.e)))
+);
+
+// Detonacion manual
+document.getElementById('btn-detonate').addEventListener('click', () => detonate(clock.getElapsedTime()));
+
+// Reset: Vuelve cada control, a su valor inicial
+function resetSliders(ids) {
+  ids.forEach(id => {
+    const el = document.getElementById(id);
+    el.value = el.defaultValue;
+    el.dispatchEvent(new Event('input'));
+  });
+}
+document.getElementById('btn-reset-exp').addEventListener('click',  () => resetSliders(['s-intensity','s-gravity','s-turbulence','s-sparksize','s-freq']));
+document.getElementById('btn-reset-lava').addEventListener('click', () => resetSliders(['s-flowspeed','s-viscosity','s-temp','s-bubbles','s-lsize']));
+
+// Atajos del teclado: Espacio para detonar, usas 1 y 2 para cambiar el efecto
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); detonate(clock.getElapsedTime()); }
+  if (e.key  === '1') switchEffect(0);
+  if (e.key  === '2') switchEffect(1);
+});
+</script>
+</body>
+</html>
